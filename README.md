@@ -13,6 +13,19 @@ English | [中文](README.zh.md)
 
 It is not a UI plugin: there is no page, panel, or settings screen. Everything happens on the Host side and is configured from the profile's `cordis.patch.yml`.
 
+## Install
+
+Repository: <https://github.com/MonthZifang/dsh-swarm-governor>
+
+From the DSH Plugins page, or through the agent's `plugin_manager` `install_bundle`:
+
+| Situation | target |
+|---|---|
+| GitHub reachable | `github:MonthZifang/dsh-swarm-governor` |
+| github.com blocked/timing out (this host) | `https://codeload.github.com/MonthZifang/dsh-swarm-governor/tar.gz/refs/tags/v0.3.0` |
+
+Reload the page afterwards: the Session panel gains a Swarm governor section and the bundle page gains its config block. To upgrade, install the next tag.
+
 ## At a Glance
 
 - **Use case**: a long, parallelizable task (an active goal) in a session with Agent Teams enabled.

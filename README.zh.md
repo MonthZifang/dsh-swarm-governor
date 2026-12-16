@@ -13,6 +13,19 @@ kind: "package-bundle"
 
 它不是 UI 插件：没有页面、面板或设置入口。全部行为发生在 Host 侧，由 profile 的 `cordis.patch.yml` 配置。
 
+## 安装
+
+仓库：<https://github.com/MonthZifang/dsh-swarm-governor>
+
+在 DSH 的 Plugins 页，或让 agent 调用 `plugin_manager` 的 `install_bundle`：
+
+| 场景 | target |
+|---|---|
+| GitHub 可达 | `github:MonthZifang/dsh-swarm-governor` |
+| github.com 被墙 / 超时（本机就是这种情况） | `https://codeload.github.com/MonthZifang/dsh-swarm-governor/tar.gz/refs/tags/v0.3.0` |
+
+装好后刷新页面：右侧会话面板出现「蜂群调度」，Plugins 页的 bundle 详情里出现同名配置块。升级就重新 install 新 tag。
+
 ## 一分钟看懂
 
 - **适用**：一个多轮、可并行的长任务（有活动 goal）+ 已启用 Agent Teams 的会话。
