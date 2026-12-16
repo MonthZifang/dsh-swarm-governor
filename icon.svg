@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none" role="img" aria-label="Swarm Governor: a hive core surrounded by orbiting worker cells">
+  <title>Swarm Governor</title>
+  <defs>
+    <linearGradient id="swarm-core" x1="20" y1="19" x2="45" y2="45" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#8FBAFF" />
+      <stop offset="1" stop-color="#3054DE" />
+    </linearGradient>
+  </defs>
+  <!-- Orbiting worker cells: one per working swarm slot. -->
+  <g fill="#6F9CF4">
+    <polygon points="32,5.4 36.503,8 36.503,13.2 32,15.8 27.497,13.2 27.497,8" />
+    <polygon points="50.53,16.1 55.033,18.7 55.033,23.9 50.53,26.5 46.027,23.9 46.027,18.7" />
+    <polygon points="13.47,16.1 17.973,18.7 17.973,23.9 13.47,26.5 8.967,23.9 8.967,18.7" />
+    <polygon points="50.53,37.5 55.033,40.1 55.033,45.3 50.53,47.9 46.027,45.3 46.027,40.1" />
+    <polygon points="13.47,37.5 17.973,40.1 17.973,45.3 13.47,47.9 8.967,45.3 8.967,40.1" />
+    <polygon points="32,48.2 36.503,50.8 36.503,56 32,58.6 27.497,56 27.497,50.8" />
+  </g>
+  <!-- Hive core: the goal-anchored Lead cell. -->
+  <polygon points="32,20.2 42.22,26.1 42.22,37.9 32,43.8 21.78,37.9 21.78,26.1" fill="url(#swarm-core)" stroke="#4A72E8" stroke-width="2" stroke-linejoin="round" />
+</svg>

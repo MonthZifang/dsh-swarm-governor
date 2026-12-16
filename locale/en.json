@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Swarm Governor",
+    "description": "Keeps a swarm of working teammates staffed on the shared task board for the whole active goal, with a live per-step brief and a quality gate against filler work."
+  }
+}

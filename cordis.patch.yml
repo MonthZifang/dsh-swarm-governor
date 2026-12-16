@@ -1,0 +1,52 @@
+# dsh-swarm-governor bundle patch.
+#
+# Mounts the swarm governor with the requested defaults: 5 teammates during a
+# long (goal-driven) task, never more than 8. Every value below is a default —
+# override any of them from the profile's own cordis.patch.yml with the same
+# row id (last patch layer wins), for example:
+#
+#   - id: swarm-governor
+#     config:
+#       minAgents: 4
+#       targetAgents: 6
+#       maxAgents: 10
+#       mode: advise
+#
+# Set `enabled: false` to keep the bundle installed but inert.
+- insert:
+    - id: swarm-governor
+      name: './index.js'
+      config:
+        enabled: true
+        mode: enforce
+        # --- swarm size (requirement: keep exactly 5 working agents on long tasks) ---
+        targetAgents: 5
+        minAgents: 5
+        maxAgents: 8
+        includeLead: false
+        countProvisioning: true
+        # --- when the governor is allowed to act ---
+        onlyWithGoal: true
+        # A goal is enough: turn Agent Teams mode on for the Lead so the
+        # shared task board exists. Set false to require a manual toggle.
+        autoEnableTeam: true
+        autoSpawn: true
+        autoDispatch: true
+        brief: true
+        # --- pacing ---
+        maxSpawnsPerTurn: 4
+        maxSteersPerTurn: 2
+        maxActionsPerCheck: 3
+        cooldownMs: 1500
+        spawnTimeoutMs: 8000
+        # --- spawn shape ---
+        provider: spawn
+        context: fresh
+        # Keep the headcount even when the board has no ready task: helpers hunt
+        # for real work instead of idling. Throttled to one batch per minute.
+        forceHeadcount: true
+        releaseStale: true
+        # --- task quality gate (no useless tasks) ---
+        qualityGate: strict
+        minSubstance: 24
+        completionGate: true
