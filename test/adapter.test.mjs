@@ -109,6 +109,7 @@ function harness(options = {}) {
         parentId: lead.session.id,
         createdAt: index,
       })),
+    capacityOf: () => ({ running: children.filter((child) => child.activity === 'running').length, limit: 24 }),
     sendMessage: async (_sender, targetId, content) => {
       messages.push({ targetId, text: content?.[0]?.text ?? '' })
       return `msg-${messages.length}`
@@ -223,6 +224,8 @@ function harness(options = {}) {
     bootstrapTask: options.bootstrapTask ?? true,
     releaseStale: options.releaseStale ?? true,
     forceHeadcount: options.forceHeadcount ?? false,
+    maxHelpersPerGoal: options.maxHelpersPerGoal ?? 20,
+    memberCacheMs: options.memberCacheMs ?? 0,
   })
 
   const fire = async (name, payload = {}) => {
@@ -535,4 +538,38 @@ test('forceHeadcount staffs the floor even without ready tasks', async () => {
   assert.equal(h.spawns.length, 3, 'maxActionsPerCheck helpers are spawned')
   assert.match(h.spawns[0].name, /^helper-/)
   assert.equal(h.tasks[0].status, 'pending', 'the blocked task is untouched')
+})
+
+test('helper spawning stops at maxHelpersPerGoal', async () => {
+  const h = harness({ tasks: [], forceHeadcount: true, bootstrapTask: false, maxHelpersPerGoal: 2 })
+  h.tasks.push({
+    id: 'blocked-2',
+    revision: 1,
+    status: 'pending',
+    ready: false,
+    subject: '被依赖卡住',
+    description: 'blocked',
+    writeScopes: [],
+    ownerId: undefined,
+    ownerName: undefined,
+  })
+  await h.fire('agent/created', { source: 'startup' })
+  await h.fire('agent/turn-stopping', { turn: 1, signal: new AbortController().signal })
+  assert.equal(h.spawns.length, 2, 'only the goal budget is used')
+
+  h.children.length = 0 // the helpers settle
+  const before = h.spawns.length
+  await h.fire('agent/turn-stopping', { turn: 2, signal: new AbortController().signal })
+  assert.equal(h.spawns.length, before, 'the spent budget blocks more helpers')
+})
+
+test('cold status uses the cheap capacity count and marks warming', async () => {
+  const h = harness({ tasks: [{ subject: 'wire the api' }], memberCacheMs: 0 })
+  h.children.push({ id: 'child:r1', name: 'r1', label: 'x', activity: 'running', mode: 'one-shot' })
+  h.children.push({ id: 'child:r2', name: 'r2', label: 'x', activity: 'running', mode: 'one-shot' })
+  const route = h.routes.find((item) => item.path === '/api/swarm-governor/status')
+  const data = await (await route.fetch(new Request('http://127.0.0.1/api/swarm-governor/status?session=lead%3A1'))).json()
+  assert.equal(data.counts.headcount, 2, 'capacityOf supplies the headcount')
+  assert.equal(data.warming, true)
+  assert.equal(data.board.ready, 1, 'the board is still read from the projection')
 })

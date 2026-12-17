@@ -269,6 +269,7 @@ export function apply(ctx, rawConfig) {
         inflight: 0,
         teamTriedAt: 0,
         lastForceAt: 0,
+        helperSpawns: new Map(),
       }
       runtime.set(key, state)
     }
@@ -309,7 +310,11 @@ export function apply(ctx, rawConfig) {
    * live Agent between turns is an idle, dispatchable slot; a starting child
    * is provisioning.
    */
-  async function readMembers(lead) {
+  /** Lead session id -> { at, members }. A cold catalog walk over hundreds
+   * of children is too slow to run on every tick or panel poll. */
+  const memberCache = new Map()
+
+  async function scanMembers(lead) {
     const list = await ctx.subagents.listDescendants(lead.session.id)
     const members = []
     for (const entry of list) {
@@ -326,7 +331,22 @@ export function apply(ctx, rawConfig) {
         status: live ? (live.status === 'idle' ? 'inactive' : 'running') : 'provisioning',
       })
     }
+    memberCache.set(String(lead.session.id), { at: Date.now(), members })
     return members
+  }
+
+  function cachedMembers(lead) {
+    if (config.memberCacheMs <= 0) return undefined
+    const hit = memberCache.get(String(lead.session.id))
+    if (!hit) return undefined
+    if (Date.now() - hit.at > config.memberCacheMs) return undefined
+    return hit.members
+  }
+
+  async function readMembers(lead) {
+    const cached = cachedMembers(lead)
+    if (cached) return cached
+    return scanMembers(lead)
   }
 
   function readTasks(lead) {
@@ -348,11 +368,11 @@ export function apply(ctx, rawConfig) {
   }
 
   /** Fold services into one snapshot; adds in-flight spawns as provisioning slots. */
-  async function readState(lead) {
+  async function readState(lead, membersOverride) {
     const state = stateOf(lead)
     let members = []
     try {
-      members = await readMembers(lead)
+      members = membersOverride ?? (await readMembers(lead))
     } catch (error) {
       logger('warn', `could not list subagents: ${errorMessage(error)}`)
     }
@@ -659,9 +679,17 @@ export function apply(ctx, rawConfig) {
   /** Staff slots the board cannot fill, with a helper that hunts for real work. */
   async function spawnHelpers(lead, snapshot, count, signal, deadline) {
     const state = stateOf(lead)
+    const goalKey = String(snapshot.goal?.id ?? 'no-goal')
+    const used = state.helperSpawns.get(goalKey) ?? 0
+    const room = Math.max(0, config.maxHelpersPerGoal - used)
+    let budget = Math.min(count, room)
+    if (budget <= 0) {
+      logger('warn', `helper budget for goal ${goalKey} is spent (${used}/${config.maxHelpersPerGoal}); not spawning`)
+      return 0
+    }
     const existingNames = await childNames(lead, snapshot)
     let spawned = 0
-    for (let index = 0; index < count; index += 1) {
+    for (let index = 0; index < budget; index += 1) {
       if (signal?.aborted) break
       if (deadline !== undefined && Date.now() > deadline) break
       let helperName = teammateName(`helper ${String(snapshot.goal?.id ?? '')}`, existingNames)
@@ -693,6 +721,7 @@ export function apply(ctx, rawConfig) {
         state.inflight = Math.max(0, state.inflight - 1)
       }
     }
+    if (spawned > 0) state.helperSpawns.set(goalKey, used + spawned)
     return spawned
   }
 
@@ -981,6 +1010,7 @@ export function apply(ctx, rawConfig) {
   })
 
   ctx.on('subagent/start', (info) => {
+    memberCache.delete(String(info.parentSessionId))
     const lead = leadOfSession(info.parentSessionId)
     if (!lead) return
     void refreshBrief(lead)
@@ -989,6 +1019,7 @@ export function apply(ctx, rawConfig) {
 
   // A settled teammate frees a slot; the governor refills it from the board.
   ctx.on('subagent/end', (info) => {
+    memberCache.delete(String(info.parentSessionId))
     const lead = leadOfSession(info.parentSessionId)
     if (!lead) return
     void refreshBrief(lead)
@@ -1086,8 +1117,17 @@ export function apply(ctx, rawConfig) {
       }
     }
 
-    try {
-      const snapshot = await readState(agent)
+    const cached = cachedMembers(agent)
+    let snapshot = null
+    if (cached) {
+      try {
+        snapshot = await readState(agent, cached)
+      } catch (error) {
+        payload.error = errorMessage(error)
+      }
+    }
+
+    if (snapshot) {
       payload.counts = {
         headcount: snapshot.counts.headcount,
         running: snapshot.counts.running,
@@ -1114,9 +1154,57 @@ export function apply(ctx, rawConfig) {
           blockedReason: view?.blockedReason?.message ?? null,
         }
       }
-    } catch (error) {
-      payload.error = errorMessage(error)
+      return payload
     }
+
+    // Cold: never block the panel on a catalog walk over hundreds of children.
+    // `capacityOf` is a cheap slot count; tasks and the goal are projections.
+    let headcount = 0
+    try {
+      const capacity = ctx.subagents.capacityOf(agent)
+      headcount = Number(capacity?.running ?? 0)
+    } catch {
+      headcount = 0
+    }
+    let tasks = []
+    try {
+      tasks = readTasks(agent)
+    } catch {
+      tasks = []
+    }
+    const openTasks = tasks.filter((task) => task.status === 'pending' || task.status === 'in_progress')
+    payload.counts = {
+      headcount,
+      running: headcount,
+      provisioning: 0,
+      idle: 0,
+      floor: config.minAgents,
+      target: config.targetAgents,
+      ceiling: config.maxAgents,
+      underFloor: headcount < config.minAgents,
+      underTarget: headcount < config.targetAgents,
+    }
+    payload.board = {
+      ready: openTasks.filter((task) => task.status === 'pending' && task.ready === true && !task.ownerName).length,
+      inProgress: openTasks.filter((task) => task.status === 'in_progress').length,
+      pending: tasks.filter((task) => task.status === 'pending').length,
+      completed: tasks.filter((task) => task.status === 'completed').length,
+    }
+    const view = readGoal(agent)
+    payload.goalActive = view?.phase === 'active'
+    if (view) {
+      payload.goal = {
+        id: String(view.id),
+        objective: String(view.objective ?? ''),
+        phase: String(view.phase ?? 'active'),
+        roundsStarted: Number(view.roundsStarted ?? 0),
+        maxGoalRounds: Number(view.maxGoalRounds ?? 0),
+        activation: view.activation ?? null,
+        blockedReason: view.blockedReason?.message ?? null,
+      }
+    }
+    payload.warming = true
+    void readMembers(agent).catch(() => {})
     return payload
   }
 

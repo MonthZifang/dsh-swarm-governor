@@ -45,7 +45,12 @@
         # Keep the headcount even when the board has no ready task: helpers hunt
         # for real work instead of idling. Throttled to one batch per minute.
         forceHeadcount: true
+        # Never spend more than this many self-directed helpers per goal.
+        maxHelpersPerGoal: 20
         releaseStale: true
+        # Cache the child catalog: hundreds of settled children make every
+        # full walk expensive, and the panel polls every few seconds.
+        memberCacheMs: 20000
         # --- task quality gate (no useless tasks) ---
         qualityGate: strict
         minSubstance: 24

@@ -58,7 +58,7 @@ The bundle's Client half (`client.js`) adds two surfaces:
 
 **Stale-task release**: a settled child leaves its in-progress task owned by a dead session, blocking everything downstream. The governor reassigns such tasks back to pending so the board flows again.
 
-**Force headcount** (`forceHeadcount`, on by default): below the floor it spawns self-directed helpers even with no ready task — they claim ready work first, otherwise verify/integrate recent output or add one real task. At most one batch a minute, three helpers per batch.
+**Force headcount** (`forceHeadcount`, on by default): below the floor it spawns self-directed helpers even with no ready task — they claim ready work first, otherwise verify/integrate recent output or add one real task. At most one batch a minute, three per batch, and **20 helpers per goal** (`maxHelpersPerGoal`). The child catalog is cached for 20 s (`memberCacheMs`) so hundreds of settled children never stall the panel.
 
 **Heartbeat**: every 15 s (`tickMs`) the governor re-checks each attached Lead and tops the swarm up on an active goal, without waiting for an event; Sessions without a goal are skipped after one cheap check.
 

@@ -21,6 +21,7 @@ window.__ModuleLoader__.load({
       detached: '调度器还没接管该会话：会话缺少 subagents 服务，或插件刚重载。',
       disabled: '调度已关闭：重新打开下面的「启用调度」即可恢复。',
       roster: '人数',
+      warming: '同步中…',
       running: '运行',
       idle: '空闲',
       provisioning: '启动中',
@@ -100,6 +101,7 @@ window.__ModuleLoader__.load({
       detached: 'The governor has not attached to this Session yet (missing subagents service, or the plugin just reloaded).',
       disabled: 'Governor is off. Turn “Governor on” back on below.',
       roster: 'Swarm',
+      warming: 'syncing…',
       running: 'running',
       idle: 'idle',
       provisioning: 'starting',
@@ -265,13 +267,19 @@ window.__ModuleLoader__.load({
     function useStatus(sessionId) {
       const [state, setState] = React.useState({ loading: true, data: null, error: null });
       const alive = React.useRef(true);
+      const inflight = React.useRef(false);
       const load = React.useCallback(() => {
+        if (inflight.current) return;
+        inflight.current = true;
         loadStatus(sessionId)
           .then((data) => {
             if (alive.current) setState({ loading: false, data, error: null });
           })
           .catch((error) => {
             if (alive.current) setState((prev) => ({ loading: false, data: prev.data, error }));
+          })
+          .finally(() => {
+            inflight.current = false;
           });
       }, [sessionId]);
       React.useEffect(() => {
@@ -563,6 +571,7 @@ window.__ModuleLoader__.load({
             h('span', { style: chip }, t('running') + ' ' + counts.running),
             counts.provisioning > 0 ? h('span', { style: chip }, t('provisioning') + ' ' + counts.provisioning) : null,
             h('span', { style: chip }, t('idle') + ' ' + counts.idle),
+            data.warming ? h('span', { style: chip }, t('warming')) : null,
             counts.underFloor
               ? h('span', { style: { ...chip, color: 'var(--dsw-alias-state-warn-primary)', borderColor: 'var(--dsw-alias-state-warn-primary)' } }, t('underFloor'))
               : null,
