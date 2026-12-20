@@ -15,6 +15,7 @@ window.__ModuleLoader__.load({
       loading: '读取中…',
       error: '读取失败',
       retry: '重试',
+      retrying: '重试中…',
       noSession: '打开一个会话后这里会显示该会话的蜂群状态。',
       notLive: '该会话当前不在运行。',
       notLead: '当前会话不是团队 Lead（子智能体会话不参与调度）。',
@@ -97,6 +98,7 @@ window.__ModuleLoader__.load({
       loading: 'Loading…',
       error: 'Read failed',
       retry: 'Retry',
+      retrying: 'Retrying…',
       noSession: 'Open a Session to see its swarm status here.',
       notLive: 'That Session is not running.',
       notLead: 'This Session is not a Team Lead (subagent sessions are not governed).',
@@ -278,7 +280,7 @@ window.__ModuleLoader__.load({
     }
 
     function useStatus(sessionId) {
-      const [state, setState] = React.useState({ loading: true, data: null, error: null });
+      const [state, setState] = React.useState({ loading: true, retrying: false, data: null, error: null });
       const alive = React.useRef(true);
       const inflight = React.useRef(false);
       const queued = React.useRef(false);
@@ -288,12 +290,13 @@ window.__ModuleLoader__.load({
           return;
         }
         inflight.current = true;
+        setState((prev) => (prev.error || prev.loading ? { ...prev, loading: true, retrying: true } : prev));
         loadStatus(sessionId)
           .then((data) => {
-            if (alive.current) setState({ loading: false, data, error: null });
+            if (alive.current) setState({ loading: false, retrying: false, data, error: null });
           })
           .catch((error) => {
-            if (alive.current) setState((prev) => ({ loading: false, data: prev.data, error }));
+            if (alive.current) setState((prev) => ({ loading: false, retrying: false, data: prev.data, error }));
           })
           .finally(() => {
             inflight.current = false;
@@ -312,7 +315,20 @@ window.__ModuleLoader__.load({
           clearInterval(timer);
         };
       }, [load]);
-      return { ...state, reload: load };
+      /**
+       * Drop whatever the gate might be holding, then pull once more. The timer
+       * alone is not enough: a slow Host answer followed by a burst of calls used
+       * to leave the panel waiting for the next tick after an action or an error.
+       */
+      const reload = React.useCallback(() => {
+        queued.current = false;
+        if (inflight.current) {
+          queued.current = true;
+          return;
+        }
+        load();
+      }, [load]);
+      return { ...state, reload };
     }
 
     // --- primitives ----------------------------------------------------------
@@ -574,12 +590,14 @@ window.__ModuleLoader__.load({
       } else if (status.loading && !data) {
         rows.push(h('div', { key: 'loading', style: dim }, t('loading')));
       } else if (status.error && !data) {
+        // Retrying keeps the last picture on screen instead of blanking the panel.
+        const retrying = status.retrying === true;
         rows.push(
           h(
             'div',
             { key: 'error', style: row },
             h('span', { style: { color: 'var(--dsw-alias-state-error-primary)', fontSize: 13 } }, t('error') + ' · ' + failureText(t, status.error)),
-            h('button', { type: 'button', style: button, onClick: () => status.reload() }, t('retry')),
+            h('button', { type: 'button', style: button, disabled: retrying, onClick: () => status.reload() }, retrying ? t('retrying') : t('retry')),
           ),
         );
       }
