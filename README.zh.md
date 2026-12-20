@@ -63,7 +63,7 @@ kind: "package-bundle"
 
 **自举**：目标进入 active、看板没有未完成任务（全部已完成也算空）、人数又低于目标时，调度器会自动建一条「拆解目标并在任务板生成可执行工作项」的任务，并立刻派一个子智能体去做（每个目标只自举一次）；之后按看板上的真实任务持续补员。
 
-数据通道是 Host 注册的四个**绝对路径**路由（面板请求一律带前导 `/api`，相对路径会被 Host 当作不同路径而返回 404）：`GET /api/swarm-governor/status?session=<id>`、`POST /api/swarm-governor/config`、`POST /api/swarm-governor/goal`、`POST /api/swarm-governor/session`（`{ session, enabled }`，单独启停一个会话）。面板每 5 秒刷新一次；`client.js` 改动后刷新页面即可加载新代码。每个会话的启停覆盖保存在 `swarm_governor_sessions` 存储域里，与全局参数分开，重载插件不会丢失。
+数据通道是 Host 注册的四个**绝对路径**路由（面板请求一律带前导 `/api`，相对路径会被 Host 当作不同路径而返回 404）：`GET /api/swarm-governor/status?session=<id>`、`POST /api/swarm-governor/config`、`POST /api/swarm-governor/goal`、`POST /api/swarm-governor/session`（`{ session, enabled }`，单独启停一个会话）。面板每 5 秒刷新一次，任何动作或错误后都会立刻重新拉取；`client.js` 改动后刷新页面即可加载新代码（浏览器按组合包的 rev 走 `immutable` 缓存，旧地址不会返回新字节——改了脚本却没生效时，先跑 `node --test test/loaded.test.mjs` 看 Host 组合出的 rev 与 bundle 是否已更新，再重启 Host）。每个会话的启停覆盖保存在 `swarm_governor_sessions` 存储域里，与全局参数分开，重载插件不会丢失。
 
 ## 它解决什么问题（对应 5 条需求）
 
