@@ -237,33 +237,34 @@ window.__ModuleLoader__.load({
       return body;
     }
 
-    function loadStatus(sessionId) {
-      const query = sessionId ? '?session=' + encodeURIComponent(String(sessionId)) : '';
-      return fetch('api/swarm-governor/status' + query, { headers: { accept: 'application/json' } }).then(readJson);
-    }
+    // The Host matches exact paths ("/api/swarm-governor/..."), so the relative
+    // spelling is resolved against the page origin: a relative base URL would
+    // produce "api/..." and the Host would answer 404.
+    const API = '/api/swarm-governor/';
 
-    function saveConfig(patch) {
-      return fetch('api/swarm-governor/config', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ patch }),
-      }).then(readJson);
-    }
-
-    function sendGoal(body) {
-      return fetch('api/swarm-governor/goal', {
+    function postJson(path, body) {
+      return fetch(API + path, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(body),
       }).then(readJson);
     }
 
+    function loadStatus(sessionId) {
+      const query = sessionId ? '?session=' + encodeURIComponent(String(sessionId)) : '';
+      return fetch(API + 'status' + query, { headers: { accept: 'application/json' } }).then(readJson);
+    }
+
+    function saveConfig(patch) {
+      return postJson('config', { patch });
+    }
+
+    function sendGoal(body) {
+      return postJson('goal', body);
+    }
+
     function saveSessionEnabled(sessionId, enabled) {
-      return fetch('api/swarm-governor/session', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ session: sessionId, enabled }),
-      }).then(readJson);
+      return postJson('session', { session: sessionId, enabled });
     }
 
     function failureText(t, error) {
@@ -844,6 +845,8 @@ window.__ModuleLoader__.load({
 
     return {
       inject: ['slots', 'locale'],
+      /** Transport helpers, exported so the smoke tests exercise the real URLs. */
+      helpers: { loadStatus, saveConfig, sendGoal, saveSessionEnabled, API },
       apply(ctx) {
         ctx.locale.register(NS, { zh, en });
         let tr;

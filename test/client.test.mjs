@@ -55,11 +55,12 @@ function boot() {
       },
     },
   }
-  definition.factory((name) => {
+  const module = definition.factory((name) => {
     if (name === 'react') return React
     throw new Error(`unexpected require: ${name}`)
-  }).apply(ctx)
-  return { registrations, t }
+  })
+  module.apply(ctx)
+  return { registrations, t, ctx, module }
 }
 
 function render(component, props) {
@@ -120,4 +121,34 @@ test('client renders the plugin page block and its summary view', () => {
   })
   assert.match(texts(page).join(' '), /读取中|Host 参数/)
   assert.match(texts(summary).join(' '), /长任务蜂群/)
+})
+
+test('client talks to the Host with absolute API paths', async () => {
+  const { module } = boot()
+  const calls = []
+  const realFetch = globalThis.fetch
+  globalThis.fetch = (url, init) => {
+    calls.push({ url: String(url), init })
+    return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ ok: true }) })
+  }
+  try {
+    assert.equal(typeof module.helpers, 'object', 'transport helpers are exported for reuse')
+    await module.helpers.loadStatus('lead:1')
+    await module.helpers.saveSessionEnabled('lead:1', true)
+    await module.helpers.saveConfig({ targetAgents: 5 })
+    await module.helpers.sendGoal({ session: 'lead:1', action: 'pause' })
+  } finally {
+    globalThis.fetch = realFetch
+  }
+  assert.deepEqual(
+    calls.map((call) => call.url),
+    [
+      '/api/swarm-governor/status?session=lead%3A1',
+      '/api/swarm-governor/session',
+      '/api/swarm-governor/config',
+      '/api/swarm-governor/goal',
+    ],
+  )
+  assert.equal(calls[1].init.method, 'POST')
+  assert.equal(calls[1].init.headers['content-type'], 'application/json')
 })
