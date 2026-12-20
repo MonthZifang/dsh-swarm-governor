@@ -19,7 +19,7 @@ window.__ModuleLoader__.load({
       notLive: '该会话当前不在运行。',
       notLead: '当前会话不是团队 Lead（子智能体会话不参与调度）。',
       detached: '调度器还没接管该会话：会话缺少 subagents 服务，或插件刚重载。',
-      disabled: '调度已关闭：重新打开下面的「启用调度」即可恢复。',
+      disabled: '本会话调度已关闭：打开上方的「本会话启用调度」即可恢复。',
       roster: '人数',
       warming: '同步中…',
       running: '运行',
@@ -40,7 +40,9 @@ window.__ModuleLoader__.load({
       blockedReason: '阻塞原因：{msg}',
       on: '开',
       off: '关',
-      toggleEnable: '启用调度',
+      toggleEnable: '新会话默认启用',
+      sessionToggle: '本会话启用调度',
+      sessionToggleHint: '仅作用于当前会话',
       toggleSpawn: '自动补充',
       dispatch: '派发空闲成员',
       numbers: '人数',
@@ -81,7 +83,7 @@ window.__ModuleLoader__.load({
       releaseStale: '清理僵尸任务（属主已结束）',
       forceHeadcount: '强制补满人数（不等任务）',
       onlyGoal: '仅在目标期间调度',
-      pageHint: '这些是 Host 端参数；保存后插件按新配置重载，对所有会话生效。',
+      pageHint: '这些是 Host 端共享参数；每个会话的启停请在右侧会话面板里单独切换。保存后插件按新配置重载。',
       errGoalExists: '已有未完成的目标，请先完成或清除它',
       errGoalInvalid: '目标当前状态不允许这个操作',
       errSession: '会话不在运行',
@@ -99,7 +101,7 @@ window.__ModuleLoader__.load({
       notLive: 'That Session is not running.',
       notLead: 'This Session is not a Team Lead (subagent sessions are not governed).',
       detached: 'The governor has not attached to this Session yet (missing subagents service, or the plugin just reloaded).',
-      disabled: 'Governor is off. Turn “Governor on” back on below.',
+      disabled: 'This Session is off. Turn “Enable for this Session” back on above.',
       roster: 'Swarm',
       warming: 'syncing…',
       running: 'running',
@@ -120,7 +122,9 @@ window.__ModuleLoader__.load({
       blockedReason: 'Blocked: {msg}',
       on: 'On',
       off: 'Off',
-      toggleEnable: 'Governor on',
+      toggleEnable: 'Default on for new Sessions',
+      sessionToggle: 'Enable for this Session',
+      sessionToggleHint: 'applies to this Session only',
       toggleSpawn: 'Auto top-up',
       dispatch: 'Dispatch idle members',
       numbers: 'Headcount',
@@ -161,7 +165,7 @@ window.__ModuleLoader__.load({
       releaseStale: 'Release tasks whose owner is gone',
       forceHeadcount: 'Force full headcount (ignore the board)',
       onlyGoal: 'Govern only while a goal is active',
-      pageHint: 'These are Host-side parameters. Saving reloads the plugin with the new config for every Session.',
+      pageHint: 'These are shared Host-side parameters. Enable or disable each Session separately in its right-hand panel. Saving reloads the plugin.',
       errGoalExists: 'A goal is already unfinished; complete or clear it first',
       errGoalInvalid: 'The goal does not allow this action in its current phase',
       errSession: 'That Session is not running',
@@ -251,6 +255,14 @@ window.__ModuleLoader__.load({
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(body),
+      }).then(readJson);
+    }
+
+    function saveSessionEnabled(sessionId, enabled) {
+      return fetch('api/swarm-governor/session', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ session: sessionId, enabled }),
       }).then(readJson);
     }
 
@@ -507,6 +519,7 @@ window.__ModuleLoader__.load({
       const [rounds, setRounds] = React.useState(null);
       const [confirm, setConfirm] = React.useState(null);
       const [busy, setBusy] = React.useState(false);
+      const [sessionBusy, setSessionBusy] = React.useState(false);
       const [notice, setNotice] = React.useState(null);
 
       const data = status.data;
@@ -514,6 +527,18 @@ window.__ModuleLoader__.load({
       const board = data && data.board;
       const goal = data && data.goal;
       const lead = data && data.lead;
+
+      const toggleSession = (enabled) => {
+        setSessionBusy(true);
+        setNotice(null);
+        saveSessionEnabled(sessionId, enabled)
+          .then(() => {
+            setNotice({ kind: 'ok', text: t('saved') });
+            status.reload();
+          })
+          .catch((error) => setNotice({ kind: 'error', text: t('saveFailed', { msg: failureText(t, error) }) }))
+          .finally(() => setSessionBusy(false));
+      };
 
       const runGoal = (action) => {
         setBusy(true);
@@ -553,10 +578,28 @@ window.__ModuleLoader__.load({
       if (data) {
         if (!data.live) rows.push(h('div', { key: 'notlive', style: dim }, t('notLive')));
         else if (!data.lead) rows.push(h('div', { key: 'notlead', style: dim }, t('notLead')));
-        if (data.live && data.lead && data.attached === false) {
+        if (data.live && data.lead) {
+          rows.push(
+            h(
+              'div',
+              { key: 'session-switch', style: row },
+              h('span', { style: text }, t('sessionToggle')),
+              h(Switch, {
+                onLabel: t('on'),
+                offLabel: t('off'),
+                value: data.sessionEnabled === true,
+                label: t('sessionToggle'),
+                onChange: toggleSession,
+                disabled: sessionBusy,
+              }),
+              h('span', { style: { ...dim, fontSize: 12 } }, t('sessionToggleHint')),
+            ),
+          );
+        }
+        if (data.live && data.lead && data.sessionEnabled === true && data.attached === false) {
           rows.push(h('div', { key: 'detached', style: dim }, t('detached')));
         }
-        if (data.config && data.config.enabled === false) {
+        if (data.live && data.lead && data.sessionEnabled === false) {
           rows.push(h('div', { key: 'disabled', style: dim }, t('disabled')));
         }
       }

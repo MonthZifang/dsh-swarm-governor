@@ -53,8 +53,8 @@ Reload the page afterwards: the Session panel gains a Swarm governor section and
 
 The bundle's Client half (`client.js`) adds two surfaces:
 
-- **Session panel → Swarm governor**: a section in the right-hand Session panel shows live headcount (running / starting / idle), board counts, and the goal with its round counter. It lets you toggle the governor, change target/floor/ceiling and save, and **start a goal** (default cap 20 rounds). A created goal is active + armed immediately, so the governor starts topping the swarm up at once; it stops when the goal completes or the round cap is reached. Pause and "Complete goal" are offered while a goal is active.
-- **Plugin page config**: Plugins → `dsh-swarm-governor` shows a configuration block with the master switch, mode (enforce / advise / dry run), target/floor/ceiling, auto top-up, auto dispatch, auto-enable Team mode, goal-only governing, and the task quality gate. Saving reloads the Host plugin with the new configuration.
+- **Session panel → Swarm governor**: a section in the right-hand Session panel shows live headcount (running / starting / idle), board counts, and the goal with its round counter. Its **"Enable for this Session"** switch applies only to the current Session, persists in the profile's storage domain across reloads, and is independent for every Session. The section also lets you change the shared target/floor/ceiling and save, and **start a goal** (default cap 20 rounds). A created goal is active + armed immediately, so the governor starts topping the swarm up at once; it stops when the goal completes or the round cap is reached. Pause and "Complete goal" are offered while a goal is active.
+- **Plugin page config**: Plugins → `dsh-swarm-governor` shows a configuration block with the **default on for Sessions without their own switch** setting, mode (enforce / advise / dry run), target/floor/ceiling, auto top-up, auto dispatch, auto-enable Team mode, goal-only governing, and the task quality gate. Saving reloads the Host plugin with the new configuration; an explicit per-Session switch always wins over this default.
 
 **Stale-task release**: a settled child leaves its in-progress task owned by a dead session, blocking everything downstream. The governor reassigns such tasks back to pending so the board flows again.
 
@@ -64,7 +64,7 @@ The bundle's Client half (`client.js`) adds two surfaces:
 
 **Bootstrap**: with an active goal, no open board task (a board of finished work counts as empty), and a swarm below target, the governor creates one "decompose the goal into board tasks" task and immediately staffs it with a subagent (once per goal); after that it keeps topping up from the real board tasks.
 
-The data channel is three Host routes: `GET /api/swarm-governor/status?session=<id>`, `POST /api/swarm-governor/config`, and `POST /api/swarm-governor/goal`. The panel refreshes every five seconds; reload the page after changing `client.js`.
+The data channel is four Host routes: `GET /api/swarm-governor/status?session=<id>`, `POST /api/swarm-governor/config`, `POST /api/swarm-governor/goal`, and `POST /api/swarm-governor/session` (`{ session, enabled }`, toggling one Session). The panel refreshes every five seconds; reload the page after changing `client.js`. Per-Session switches live in the `swarm_governor_sessions` storage domain, separate from global parameters and preserved across plugin reloads.
 
 ## What It Solves (the 5 requirements)
 
@@ -151,7 +151,7 @@ Every key is optional. Complete list with defaults:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `enabled` | `true` | Master switch; when `false` no listener is registered and the plugin is fully silent. |
+| `enabled` | `true` | **Default for Sessions without an explicit switch**; when `false` those Sessions stay silent, while Sessions explicitly enabled in the panel still run. |
 | `mode` | `enforce` | `enforce` = act (brief + dispatch + spawn + steer + tool gates); `advise` = brief only, never spawn/dispatch/steer and never denies tools; `dry-run` = no actions and no denials, only logs observations. |
 | `targetAgents` | `5` | Desired teammate headcount. |
 | `minAgents` | `5` | Hard floor; the Lead's turn cannot close below it (re-opened via steer, bounded by `maxSteersPerTurn`). |
@@ -219,8 +219,8 @@ After saving, let DSH reload the profile (or start a new session) for the new va
 
 ### Disabling
 
-- **Single session**: complete, pause, or clear the goal — with no active goal the governor is fully silent; you can also set `mode: advise` temporarily to keep only the brief.
-- **Keep it installed but inert**: add `enabled: false` in the profile configuration.
+- **Single Session**: turn off **Enable for this Session** in that Session's panel — only that Session is affected. Completing, pausing, or clearing the goal also makes it silent; you can set `mode: advise` temporarily to keep only the brief.
+- **Default-off for unconfigured Sessions**: set `enabled: false` in the profile configuration; Sessions with their own enabled switch are unaffected.
 - **Remove from the profile**: use `plugin_manager` `set_plugin` or `set_bundle` with id `swarm-governor` and disable it; or remove the bundle from the profile layer in the usual way.
 
 ## Usage Flow
@@ -289,5 +289,5 @@ With `enforce` and an active goal, have the Lead try:
 ### 6) Disabling
 
 - With `mode: advise`: the brief remains, but there is no auto-dispatch/spawn/steer and no tool denial;
-- With `enabled: false` after a reload: brief, dispatch, spawn, steer, and gates all disappear;
-- Per session: after completing/pausing/clearing the goal, the governor immediately returns to fully silent.
+- With `enabled: false` after a reload: unconfigured Sessions no longer receive briefs, dispatch, spawn, steer, or gates;
+- Per Session: turning off that Session's switch silences it immediately while other Sessions keep their own state; completing/pausing/clearing a goal also returns it to silent.

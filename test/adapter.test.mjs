@@ -175,6 +175,26 @@ function harness(options = {}) {
     },
   }
 
+  const sessionRecords = options.sessionRecords ?? new Map()
+  const storageDomain = {
+    open: async () => ({
+      table: (name) => ({
+        entries: () => (name === 'sessions' ? sessionRecords.entries() : [][Symbol.iterator]()),
+        get: (key) => sessionRecords.get(String(key)),
+        put: async (key, value) => {
+          sessionRecords.set(String(key), value)
+          return value
+        },
+        delete: async (key) => {
+          const had = sessionRecords.has(String(key))
+          sessionRecords.delete(String(key))
+          return had
+        },
+      }),
+      close: async () => {},
+    }),
+  }
+
   const ctx = {
     logger: {
       info: (m) => logs.push(`INFO ${m}`),
@@ -188,7 +208,15 @@ function harness(options = {}) {
     agentTeams,
     subagents,
     get: (key) =>
-      key === 'agentTeams' ? agentTeams : key === 'goals' ? goals : key === 'configEditor' ? configEditor : undefined,
+      key === 'agentTeams'
+        ? agentTeams
+        : key === 'goals'
+          ? goals
+          : key === 'configEditor'
+            ? configEditor
+            : key === 'storageDomain' && options.withStorage
+              ? storageDomain
+              : undefined,
     fiber: { entry: { id: 'swarm-governor' } },
     inject: (_deps, callback) => {
       callback({
@@ -234,7 +262,7 @@ function harness(options = {}) {
     return fn({ agent: lead, ...payload })
   }
 
-  return { logs, children, tasks, spawns, messages, steers, routes, configWrites, lead, fire }
+  return { logs, children, tasks, spawns, messages, steers, routes, configWrites, sessionRecords, lead, fire }
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -415,7 +443,7 @@ test('web surface: goal actions need a live Session', async () => {
 
 test('web surface: stays reachable while the governor is disabled', async () => {
   const h = harness({ enabled: false })
-  assert.equal(h.routes.length, 3, 'routes register before the enabled gate')
+  assert.equal(h.routes.length, 4, 'routes register before the enabled gate')
   const status = h.routes.find((item) => item.path === '/api/swarm-governor/status')
   const data = await (await status.fetch(new Request('http://127.0.0.1/api/swarm-governor/status?session=lead%3A1'))).json()
   assert.equal(data.ok, true)
@@ -427,7 +455,7 @@ test('web surface: stays reachable while the governor is disabled', async () => 
   assert.equal(saved.ok, true)
   assert.equal(h.configWrites.length, 1)
   assert.equal(h.configWrites[0].enabled, true)
-  assert.equal(h.logs.some((line) => line.includes('disabled by config')), true)
+  assert.equal(h.logs.some((line) => line.includes('global default is off')), true)
 })
 
 test('web surface: a subagent Session cannot start or end a goal', async () => {
@@ -572,4 +600,77 @@ test('cold status uses the cheap capacity count and marks warming', async () => 
   assert.equal(data.counts.headcount, 2, 'capacityOf supplies the headcount')
   assert.equal(data.warming, true)
   assert.equal(data.board.ready, 1, 'the board is still read from the projection')
+})
+
+test('per-session toggle enables and disables only the chosen Session', async () => {
+  const h = harness({ enabled: false, withStorage: true, tasks: [{ subject: 'wire the api' }] })
+  await sleep(15)
+  await h.fire('agent/created', { source: 'startup' })
+  assert.equal(h.logs.some((line) => line.includes('attached to Lead')), false)
+
+  const statusRoute = h.routes.find((item) => item.path === '/api/swarm-governor/status')
+  const sessionRoute = h.routes.find((item) => item.path === '/api/swarm-governor/session')
+  let status = await (await statusRoute.fetch(new Request('http://127.0.0.1/api/swarm-governor/status?session=lead%3A1'))).json()
+  assert.equal(status.sessionEnabled, false)
+  assert.equal(status.sessionOverride, null)
+  assert.equal(status.attached, false)
+
+  const on = await (await sessionRoute.fetch(
+    post('http://127.0.0.1/api/swarm-governor/session', { session: 'lead:1', enabled: true }),
+  )).json()
+  assert.equal(on.ok, true)
+  assert.equal(on.sessionEnabled, true)
+  assert.equal(on.attached, true)
+  assert.equal(on.persisted, true)
+
+  status = await (await statusRoute.fetch(new Request('http://127.0.0.1/api/swarm-governor/status?session=lead%3A1'))).json()
+  assert.equal(status.sessionEnabled, true)
+  assert.equal(status.sessionOverride, true)
+  assert.equal(status.attached, true)
+
+  await h.fire('agent/turn-stopping', { turn: 1, signal: new AbortController().signal })
+  const spawnedWhenOn = h.spawns.length
+  assert.ok(spawnedWhenOn > 0, 'enabled Session is staffed')
+
+  const off = await (await sessionRoute.fetch(
+    post('http://127.0.0.1/api/swarm-governor/session', { session: 'lead:1', enabled: false }),
+  )).json()
+  assert.equal(off.ok, true)
+  assert.equal(off.sessionEnabled, false)
+  assert.equal(off.attached, false)
+
+  await h.fire('agent/turn-stopping', { turn: 2, signal: new AbortController().signal })
+  assert.equal(h.spawns.length, spawnedWhenOn, 'disabled Session is inert')
+})
+
+test('a session override does not leak to other Sessions', async () => {
+  const h = harness({ enabled: false, withStorage: true })
+  await sleep(15)
+  const sessionRoute = h.routes.find((item) => item.path === '/api/swarm-governor/session')
+  const statusRoute = h.routes.find((item) => item.path === '/api/swarm-governor/status')
+
+  await sessionRoute.fetch(post('http://127.0.0.1/api/swarm-governor/session', { session: 'other:2', enabled: true }))
+  const lead = await (await statusRoute.fetch(new Request('http://127.0.0.1/api/swarm-governor/status?session=lead%3A1'))).json()
+  const other = await (await statusRoute.fetch(new Request('http://127.0.0.1/api/swarm-governor/status?session=other%3A2'))).json()
+  assert.equal(lead.sessionEnabled, false)
+  assert.equal(other.sessionEnabled, true)
+  assert.equal(other.sessionOverride, true)
+})
+
+test('per-session enablement survives a plugin reload', async () => {
+  const records = new Map()
+  const h1 = harness({ enabled: false, withStorage: true, sessionRecords: records })
+  await sleep(15)
+  const sessionRoute = h1.routes.find((item) => item.path === '/api/swarm-governor/session')
+  await sessionRoute.fetch(post('http://127.0.0.1/api/swarm-governor/session', { session: 'lead:1', enabled: true }))
+  assert.equal(records.get('lead:1').enabled, true)
+
+  const h2 = harness({ enabled: false, withStorage: true, sessionRecords: records, tasks: [{ subject: 'wire the api' }] })
+  await sleep(15)
+  assert.equal(h2.logs.some((line) => line.includes('attached to Lead')), true)
+  const statusRoute = h2.routes.find((item) => item.path === '/api/swarm-governor/status')
+  const status = await (await statusRoute.fetch(new Request('http://127.0.0.1/api/swarm-governor/status?session=lead%3A1'))).json()
+  assert.equal(status.sessionEnabled, true)
+  assert.equal(status.sessionOverride, true)
+  assert.equal(status.attached, true)
 })

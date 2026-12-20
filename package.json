@@ -1,6 +1,6 @@
 {
   "name": "dsh-swarm-governor",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Goal-scoped swarm governor with a settings page and Session panel: keeps N subagents working on the shared task board for the whole active goal, enforces floor and ceiling, and quality-gates filler work.",
   "type": "module",
   "main": "index.js",

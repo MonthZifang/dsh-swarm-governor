@@ -12,7 +12,9 @@
 #       maxAgents: 10
 #       mode: advise
 #
-# Set `enabled: false` to keep the bundle installed but inert.
+# `enabled` is the default for Sessions without an explicit per-Session switch.
+# Set it to false to keep unconfigured Sessions inert; the right-hand Session
+# panel's "Enable for this Session" switch overrides this per Session.
 - insert:
     - id: swarm-governor
       name: './index.js'

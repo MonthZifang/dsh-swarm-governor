@@ -177,6 +177,30 @@ function sanitizeConfigPatch(raw) {
   return Object.keys(patch).length > 0 ? patch : undefined
 }
 
+/**
+ * Per-session enable/disable preferences. This is plugin-owned durable data,
+ * stored in the profile's storage domain (JSON backend), keyed by Session id.
+ */
+const SESSION_PREFS_DOMAIN = {
+  name: 'swarm_governor_sessions',
+  version: 1,
+  tables: {
+    sessions: {
+      valueSchema: {
+        parse(raw) {
+          if (!raw || typeof raw !== 'object' || typeof raw.enabled !== 'boolean') {
+            throw new Error('swarm-governor session preference must contain a boolean enabled')
+          }
+          return {
+            enabled: raw.enabled,
+            updatedAt: typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt) ? raw.updatedAt : 0,
+          }
+        },
+      },
+    },
+  },
+}
+
 export function apply(ctx, rawConfig) {
   const config = normalizeConfig(rawConfig)
 
@@ -213,6 +237,56 @@ export function apply(ctx, rawConfig) {
   const timers = new Map()
   /** Lead agent -> periodic autonomous check (keeps an idle goal staffed). */
   const ticks = new Map()
+  /** Session id -> explicit enabled override (absent = config.enabled default). */
+  const sessionPrefs = new Map()
+  let sessionDomain
+  let sessionStoreLoaded = true
+  let sessionStoreReady = Promise.resolve()
+
+  // Per-session switches are durable in the profile storage domain. Opening is
+  // async, so startup attaches are deferred until the stored overrides are read.
+  const storageDomain = (() => {
+    try {
+      return ctx.get('storageDomain')
+    } catch {
+      return undefined
+    }
+  })()
+  if (storageDomain && typeof storageDomain.open === 'function') {
+    sessionStoreLoaded = false
+    sessionStoreReady = storageDomain
+      .open(SESSION_PREFS_DOMAIN)
+      .then((domain) => {
+        sessionDomain = domain
+        for (const [sessionId, record] of domain.table('sessions').entries()) {
+          if (record && typeof record.enabled === 'boolean') {
+            sessionPrefs.set(String(sessionId), record.enabled)
+          }
+        }
+        logger('info', `loaded ${sessionPrefs.size} per-session enable override(s)`)
+      })
+      .catch((error) => {
+        logger('warn', `per-session preference store unavailable: ${errorMessage(error)}`)
+      })
+      .finally(() => {
+        sessionStoreLoaded = true
+        reconcileSessions()
+      })
+    ctx.effect(
+      () => async () => {
+        await sessionStoreReady.catch(() => undefined)
+        const domain = sessionDomain
+        sessionDomain = undefined
+        if (!domain) return
+        try {
+          await domain.close()
+        } catch (error) {
+          logger('warn', `closing per-session preference store failed: ${errorMessage(error)}`)
+        }
+      },
+      'swarm-governor.sessionPreferences()',
+    )
+  }
 
   // The web surface registers before the enabled gate: a switch that deletes
   // its own control surface would strand the user with no way back in.
@@ -248,12 +322,18 @@ export function apply(ctx, rawConfig) {
         fetch: (request) => goalResponse(request),
       }),
     )
+    scope.effect(() =>
+      scope.connection.fetch.register({
+        path: '/api/swarm-governor/session',
+        methods: ['POST'],
+        requestBody: 'buffered',
+        fetch: (request) => sessionResponse(request),
+      }),
+    )
   })
 
-
   if (!config.enabled) {
-    logger('info', 'disabled by config; no governor listeners (the web surface stays available to re-enable it)')
-    return
+    logger('info', 'global default is off; per-Session switches can enable individual Sessions')
   }
 
   function stateOf(agent) {
@@ -295,6 +375,36 @@ export function apply(ctx, rawConfig) {
       return ctx.agents.get(sessionId)
     } catch {
       return undefined
+    }
+  }
+
+  function sessionIdOf(agent) {
+    return String(agent?.session?.id ?? agent?.id ?? '')
+  }
+
+  /** Explicit per-session override, or the global default when none exists. */
+  function isSessionEnabledForId(sessionId) {
+    const key = String(sessionId ?? '')
+    if (key && sessionPrefs.has(key)) return sessionPrefs.get(key) === true
+    return config.enabled
+  }
+
+  function isSessionEnabled(agent) {
+    return isSessionEnabledForId(sessionIdOf(agent))
+  }
+
+  /** Reconcile live Leads after stored overrides load or a session toggles. */
+  function reconcileSessions() {
+    let agents = []
+    try {
+      agents = ctx.agents.list()
+    } catch {
+      return
+    }
+    for (const agent of agents) {
+      if (!isLead(agent)) continue
+      if (isSessionEnabled(agent)) maybeInstall(agent)
+      else if (installed.has(agent)) forget(agent)
     }
   }
 
@@ -401,6 +511,7 @@ export function apply(ctx, rawConfig) {
    * never visited the toggle should still get a working swarm.
    */
   async function ensureTeam(lead) {
+    if (!isSessionEnabled(lead)) return
     if (!config.autoEnableTeam) return
     const service = teams()
     if (!service) return
@@ -428,6 +539,10 @@ export function apply(ctx, rawConfig) {
 
   async function refreshBrief(lead, snapshot) {
     const state = stateOf(lead)
+    if (!isSessionEnabled(lead)) {
+      state.brief = ''
+      return ''
+    }
     try {
       const next = snapshot ?? (await readState(lead))
       state.brief = buildBrief(next, config)
@@ -442,6 +557,11 @@ export function apply(ctx, rawConfig) {
     if (!isLead(agent)) {
       return
     }
+    if (!sessionStoreLoaded) {
+      void sessionStoreReady.then(() => maybeInstall(agent))
+      return
+    }
+    if (!isSessionEnabled(agent)) return
     try {
       let order = 126
       try {
@@ -494,6 +614,7 @@ export function apply(ctx, rawConfig) {
       installed.delete(agent)
     }
     const key = String(agent?.session?.id ?? agent?.id ?? '')
+    memberCache.delete(key)
     const timer = timers.get(key)
     if (timer) {
       clearTimeout(timer)
@@ -727,6 +848,7 @@ export function apply(ctx, rawConfig) {
 
   /** Requirement 1+2: the turn cannot close below the floor. */
   async function enforceTurnClose(lead, turn, signal) {
+    if (!isSessionEnabled(lead)) return
     await ensureTeam(lead)
     let snapshot = await readState(lead)
     if (!isGoverned(snapshot, config)) {
@@ -809,6 +931,7 @@ export function apply(ctx, rawConfig) {
 
   /** Reactive top-up: no steering, only real dispatch/spawn. */
   async function autonomousCheck(lead, cause) {
+    if (!isSessionEnabled(lead)) return
     if (config.onlyWithGoal) {
       const goal = readGoal(lead)
       if (!goal || goal.phase !== 'active') return
@@ -862,6 +985,7 @@ export function apply(ctx, rawConfig) {
 
   function schedule(lead, cause, delay = 120) {
     if (!installed.has(lead)) return
+    if (!isSessionEnabled(lead)) return
     if (config.mode === 'advise') return
     if (!config.autoDispatch && !config.autoSpawn) return
     const key = String(lead.session.id)
@@ -887,6 +1011,7 @@ export function apply(ctx, rawConfig) {
     if (!gated) return undefined
     const agent = exec.agent
     if (!agent || !isLead(agent)) return undefined
+    if (!isSessionEnabled(agent)) return undefined
 
     let snapshot
     try {
@@ -1012,7 +1137,7 @@ export function apply(ctx, rawConfig) {
   ctx.on('subagent/start', (info) => {
     memberCache.delete(String(info.parentSessionId))
     const lead = leadOfSession(info.parentSessionId)
-    if (!lead) return
+    if (!lead || !installed.has(lead)) return
     void refreshBrief(lead)
     schedule(lead, 'subagent-start', 200)
   })
@@ -1021,7 +1146,7 @@ export function apply(ctx, rawConfig) {
   ctx.on('subagent/end', (info) => {
     memberCache.delete(String(info.parentSessionId))
     const lead = leadOfSession(info.parentSessionId)
-    if (!lead) return
+    if (!lead || !installed.has(lead)) return
     void refreshBrief(lead)
     schedule(lead, `subagent-end:${String(info.id)}`, 250)
   })
@@ -1091,6 +1216,7 @@ export function apply(ctx, rawConfig) {
 
   /** Live swarm picture for one Session, or a quiet report when it is not a Lead. */
   async function statusPayload(sessionId) {
+    await sessionStoreReady.catch(() => undefined)
     const agent = sessionId ? leadOfSession(sessionId) : undefined
     const payload = {
       ok: true,
@@ -1099,6 +1225,9 @@ export function apply(ctx, rawConfig) {
       live: Boolean(agent),
       lead: Boolean(agent && isLead(agent)),
       attached: Boolean(agent && installed.has(agent)),
+      sessionEnabled: sessionId ? isSessionEnabledForId(sessionId) : config.enabled,
+      sessionOverride: sessionId && sessionPrefs.has(sessionId) ? sessionPrefs.get(sessionId) : null,
+      defaultEnabled: config.enabled,
       teamEnabled: false,
       goal: null,
       goalActive: false,
@@ -1227,6 +1356,64 @@ export function apply(ctx, rawConfig) {
       return jsonResponse({ ok: false, error: errorMessage(error) }, 400)
     }
     return jsonResponse({ ok: true, config: normalizeConfig({ ...config, ...patch }) })
+  }
+
+  /** Set (or clear) this one Session's enable override. Other Sessions are unaffected. */
+  async function sessionResponse(request) {
+    let body
+    try {
+      const text = await request.text()
+      body = text ? JSON.parse(text) : {}
+    } catch {
+      return jsonResponse({ ok: false, error: 'bad-json' }, 400)
+    }
+    const sessionId = String(body?.session ?? '').trim()
+    if (!sessionId) return jsonResponse({ ok: false, error: 'session-required' }, 400)
+    if (body?.enabled !== null && typeof body?.enabled !== 'boolean') {
+      return jsonResponse({ ok: false, error: 'enabled-required' }, 400)
+    }
+    const requested = body.enabled === null ? null : body.enabled === true
+    const agent = leadOfSession(sessionId)
+    if (agent && !isLead(agent)) return jsonResponse({ ok: false, error: 'not-a-lead' }, 409)
+
+    await sessionStoreReady.catch(() => undefined)
+    const had = sessionPrefs.has(sessionId)
+    const previous = sessionPrefs.get(sessionId)
+    if (requested === null) sessionPrefs.delete(sessionId)
+    else sessionPrefs.set(sessionId, requested)
+
+    try {
+      if (sessionDomain) {
+        const table = sessionDomain.table('sessions')
+        if (requested === null) await table.delete(sessionId)
+        else await table.put(sessionId, { enabled: requested, updatedAt: Date.now() })
+      }
+    } catch (error) {
+      if (had) sessionPrefs.set(sessionId, previous)
+      else sessionPrefs.delete(sessionId)
+      return jsonResponse({ ok: false, error: errorMessage(error), code: 'session-save-failed' }, 500)
+    }
+
+    const effective = isSessionEnabledForId(sessionId)
+    if (agent && isLead(agent)) {
+      if (effective) {
+        maybeInstall(agent)
+        if (installed.has(agent)) {
+          void refreshBrief(agent)
+          schedule(agent, 'session-enabled', 60)
+        }
+      } else {
+        forget(agent)
+      }
+    }
+    return jsonResponse({
+      ok: true,
+      session: sessionId,
+      sessionEnabled: effective,
+      sessionOverride: sessionPrefs.has(sessionId) ? sessionPrefs.get(sessionId) : null,
+      persisted: Boolean(sessionDomain),
+      attached: Boolean(agent && installed.has(agent)),
+    })
   }
 
   async function goalResponse(request) {
