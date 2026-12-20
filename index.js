@@ -201,6 +201,21 @@ const SESSION_PREFS_DOMAIN = {
   },
 }
 
+/** Open the per-session store, retrying briefly while an old plugin instance closes it. */
+async function openSessionPrefsDomain(service) {
+  let lastError
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    try {
+      return await service.open(SESSION_PREFS_DOMAIN)
+    } catch (error) {
+      lastError = error
+      if (!/already open/i.test(String(error?.message ?? error))) throw error
+      await new Promise((resolve) => setTimeout(resolve, 80))
+    }
+  }
+  throw lastError
+}
+
 export function apply(ctx, rawConfig) {
   const config = normalizeConfig(rawConfig)
 
@@ -254,8 +269,7 @@ export function apply(ctx, rawConfig) {
   })()
   if (storageDomain && typeof storageDomain.open === 'function') {
     sessionStoreLoaded = false
-    sessionStoreReady = storageDomain
-      .open(SESSION_PREFS_DOMAIN)
+    sessionStoreReady = openSessionPrefsDomain(storageDomain)
       .then((domain) => {
         sessionDomain = domain
         for (const [sessionId, record] of domain.table('sessions').entries()) {

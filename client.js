@@ -280,8 +280,12 @@ window.__ModuleLoader__.load({
       const [state, setState] = React.useState({ loading: true, data: null, error: null });
       const alive = React.useRef(true);
       const inflight = React.useRef(false);
+      const queued = React.useRef(false);
       const load = React.useCallback(() => {
-        if (inflight.current) return;
+        if (inflight.current) {
+          queued.current = true;
+          return;
+        }
         inflight.current = true;
         loadStatus(sessionId)
           .then((data) => {
@@ -292,6 +296,10 @@ window.__ModuleLoader__.load({
           })
           .finally(() => {
             inflight.current = false;
+            if (queued.current) {
+              queued.current = false;
+              load();
+            }
           });
       }, [sessionId]);
       React.useEffect(() => {
