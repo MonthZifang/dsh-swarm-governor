@@ -843,32 +843,51 @@ window.__ModuleLoader__.load({
 
     // --- registration --------------------------------------------------------
 
+    /** Transport helpers, exported so the smoke tests exercise the real URLs. */
+    const helpers = { loadStatus, saveConfig, sendGoal, saveSessionEnabled, API };
+
+    /**
+     * The module loader hands this factory to a wrapper that builds the export
+     * object itself, so only hooks it knows about are honoured. Registration
+     * therefore lives in `apply`, which injects the slot and locale services
+     * the package declares in `dsh.client.inject`.
+     */
     return {
+      __helpers: helpers,
       inject: ['slots', 'locale'],
-      /** Transport helpers, exported so the smoke tests exercise the real URLs. */
-      helpers: { loadStatus, saveConfig, sendGoal, saveSessionEnabled, API },
       apply(ctx) {
-        ctx.locale.register(NS, { zh, en });
-        let tr;
-        try {
-          tr = ctx.locale.bind(NS);
-        } catch {
-          tr = tFactory(zh);
-        }
+        ctx.inject(['slots', 'locale'], (scope) => {
+          const slots = scope?.slots;
+          const locale = scope?.locale;
+          if (!slots || typeof slots.register !== 'function') {
+            console.warn('[swarm-governor] slots service unavailable; Session panel and plugin page stay hidden');
+            return;
+          }
+          let tr = null;
+          if (locale && typeof locale.register === 'function') {
+            locale.register(NS, { zh, en });
+            try {
+              tr = locale.bind(NS);
+            } catch {
+              tr = null;
+            }
+          }
+          if (typeof tr !== 'function') tr = tFactory(zh);
 
-        ctx.slots.inject('conversation.session.panel.section', () =>
-          ctx.slots.register(
-            { name: 'conversation.session.panel.section', id: SECTION_ID, order: 10, label: () => tr('section'), locale: NS },
-            (props) => h(SessionSection, { ...props, t: tr }),
-          ),
-        );
+          slots.inject('conversation.session.panel.section', () =>
+            slots.register(
+              { name: 'conversation.session.panel.section', id: SECTION_ID, order: 10, label: () => tr('section'), locale: NS },
+              (props) => h(SessionSection, { ...props, t: tr }),
+            ),
+          );
 
-        ctx.slots.inject('plugins.bundle.config', () =>
-          ctx.slots.register(
-            { name: 'plugins.bundle.config', key: BUNDLE_KEY, locale: NS },
-            (props) => h(BundleConfig, { ...props, t: tr }),
-          ),
-        );
+          slots.inject('plugins.bundle.config', () =>
+            slots.register(
+              { name: 'plugins.bundle.config', key: BUNDLE_KEY, locale: NS },
+              (props) => h(BundleConfig, { ...props, t: tr }),
+            ),
+          );
+        });
       },
     };
   },

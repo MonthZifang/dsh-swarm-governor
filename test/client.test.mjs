@@ -45,15 +45,19 @@ function boot() {
     noSession: '打开一个会话',
   }
   const t = (key) => dictionary[key] ?? key
-  const ctx = {
-    locale: { register: () => {}, bind: () => t },
-    slots: {
-      inject: (_name, callback) => callback(),
-      register: (options, component) => {
-        registrations.push({ options, component })
-        return () => {}
-      },
+  const slots = {
+    inject: (_name, callback) => callback(),
+    register: (options, component) => {
+      registrations.push({ options, component })
+      return () => {}
     },
+  }
+  const locale = { register: () => {}, bind: () => t }
+  const ctx = {
+    // Stand-in for the Host: the injected scope exposes only the declared services.
+    inject: (_names, callback) => callback({ slots, locale }),
+    locale,
+    slots,
   }
   const module = definition.factory((name) => {
     if (name === 'react') return React
@@ -132,11 +136,12 @@ test('client talks to the Host with absolute API paths', async () => {
     return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ ok: true }) })
   }
   try {
-    assert.equal(typeof module.helpers, 'object', 'transport helpers are exported for reuse')
-    await module.helpers.loadStatus('lead:1')
-    await module.helpers.saveSessionEnabled('lead:1', true)
-    await module.helpers.saveConfig({ targetAgents: 5 })
-    await module.helpers.sendGoal({ session: 'lead:1', action: 'pause' })
+    const helpers = module.__helpers
+    assert.equal(typeof helpers, 'object', 'transport helpers are exported for reuse')
+    await helpers.loadStatus('lead:1')
+    await helpers.saveSessionEnabled('lead:1', true)
+    await helpers.saveConfig({ targetAgents: 5 })
+    await helpers.sendGoal({ session: 'lead:1', action: 'pause' })
   } finally {
     globalThis.fetch = realFetch
   }
